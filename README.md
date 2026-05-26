@@ -4,9 +4,7 @@ A production-ready command-line tool that converts GoCD pipeline YAMLs into Harn
 
 ## 📥 Download & Installation
 
-1. **Download the tool:**
-   - Download `gocd-migrator.zip` from this repository
-   - Extract the ZIP file to your local machine
+1. **Clone this repository**
 
 2. **Install dependencies:**
    ```bash
@@ -436,71 +434,6 @@ cd gocd-migrator/harness-migration-tool
 pytest tests/
 ```
 
----
-
-## 🤝 Contributing
-
-This tool is designed to be extensible. To add support for a new pipeline pattern:
-
-1. **Define the pattern** in `src/classifiers/gocd.py`
-2. **Create a converter** in `src/converters/gocd/your_pattern.py`
-3. **Register it** in `src/converters/gocd/__init__.py`
-4. **Add tests** in `tests/converters/test_your_pattern.py`
-
----
-
-## 📊 Performance
-
-**Tested on:**
-- 211 GoCD YAML files
-- 1,147 pipelines (22 distinct patterns)
-- Zero conversion failures
-- Average conversion time: ~200ms per pipeline
-
-**Resource usage:**
-- Memory: <500 MB for large batch conversions
-- CPU: Single-threaded (~300 pipelines/minute)
-
----
-
-## 📄 License
-
-MIT License
-
-Copyright (c) 2026 Harness, Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
----
-
-## 📞 Support
-
-For issues, questions, or feature requests:
-- Open an issue in this repository
-- Review the detailed documentation in the `docs/` folder (inside the ZIP)
-- Check the `examples/` directory for sample conversions
-
----
-
-## 🙏 Acknowledgments
-
-Built and tested with real-world GoCD pipelines across infrastructure provisioning, application deployment, data processing, and operational workflows.
 
 **Version:** 1.0.0  
 **Status:** Production-ready
