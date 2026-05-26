@@ -1,0 +1,108 @@
+format_version: 3
+pipelines:
+  app-data-store-database-preprod:
+    group: appservice
+    parameters:
+      pipeline_env: preprod
+      git_branch: master
+      work_dir: "data-store"
+      docker_agent_prefix: nonprod
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/data-store.git
+        branch: "#{git_branch}"
+        destination: "#{work_dir}"
+    environment_variables:
+      VAULT_PATH: "secret/non-prod/app/service/data-store/preprod-in-us-east-1"
+      WORK_DIR: "#{work_dir}"
+    stages: &deployment-stages
+    - create:
+        clean_workspace: true
+        approval:
+          type: manual
+          roles:
+          - myapplisation-user
+        jobs:
+          create:
+            elastic_profile_id: "#{docker_agent_prefix}-docker-agent-eks-legacy"
+            tasks:
+            - exec:
+                working-directory: "#{work_dir}"
+                command: bash
+                arguments:
+                - "-c"
+                - ". fetch_config $VAULT_PATH && docker run -v \"$PWD/${WORK_DIR}/rds/creation:/sql\" arey/mysql-client -h \"${FS_AURORA_ENDPOINT}\" -u \"${FS_AURORA_USERNAME}\" --password=\"${FS_AURORA_PASSWORD}\" -e \"source /sql/create_db_v2.sql\""
+    - migrate:
+        clean_workspace: true
+        jobs:
+          migrate:
+            elastic_profile_id: "#{docker_agent_prefix}-docker-agent-eks-legacy"
+            tasks:
+            - exec:
+                command: bash
+                arguments:
+                - "-c"
+                - ". fetch_config $VAULT_PATH && docker run --rm -v \"$PWD/${WORK_DIR}/rds/flyway/sql:/flyway/sql\" boxfuse/flyway migrate -url=\"jdbc:mysql://${FS_AURORA_ENDPOINT}:3306/featurestore_v2\" -user=\"${FS_AURORA_USERNAME}\" -password=\"${FS_AURORA_PASSWORD}\" -baselineOnMigrate=\"true\""
+  app-data-store-database-repair-preprod:
+    group: appservice
+    parameters:
+      pipeline_env: preprod
+      git_branch: master
+      work_dir: "data-store"
+      docker_agent_prefix: nonprod
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/data-store.git
+        branch: "#{git_branch}"
+        destination: "#{work_dir}"
+    environment_variables:
+      VAULT_PATH: "secret/non-prod/app/service/data-store/preprod-in-us-east-1"
+      WORK_DIR: "#{work_dir}"
+    stages: &repair-stages
+    - repair:
+        clean_workspace: true
+        approval:
+          type: manual
+          roles:
+          - myapplisation-user
+        jobs:
+          repair:
+            elastic_profile_id: "#{docker_agent_prefix}-docker-agent-eks-legacy"
+            tasks:
+            - exec:
+                command: bash
+                arguments:
+                - "-c"
+                - ". fetch_config $VAULT_PATH && docker run --rm -v \"$PWD/${WORK_DIR}/rds/flyway/sql:/flyway/sql\" boxfuse/flyway repair -url=\"jdbc:mysql://${FS_AURORA_ENDPOINT}:3306/featurestore_v2\" -user=\"${FS_AURORA_USERNAME}\" -password=\"${FS_AURORA_PASSWORD}\""
+  app-data-store-database-prod:
+    group: appservice
+    parameters:
+      pipeline_env: prod
+      git_branch: master
+      work_dir: "data-store"
+      docker_agent_prefix: prod
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/data-store.git
+        branch: "#{git_branch}"
+        destination: "#{work_dir}"
+    environment_variables:
+      VAULT_PATH: "secret/non-prod/app/service/data-store/prod-in-us-east-1"
+      WORK_DIR: "#{work_dir}"
+    stages: *deployment-stages
+  app-data-store-database-repair-prod:
+    group: appservice
+    parameters:
+      pipeline_env: prod
+      git_branch: master
+      work_dir: "data-store"
+      docker_agent_prefix: prod
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/data-store.git
+        branch: "#{git_branch}"
+        destination: "#{work_dir}"
+    environment_variables:
+      VAULT_PATH: "secret/non-prod/app/service/data-store/prod-in-us-east-1"
+      WORK_DIR: "#{work_dir}"
+    stages: *repair-stages

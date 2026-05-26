@@ -1,0 +1,73 @@
+format_version: 3
+pipelines:
+  app-service-web-app-prod:
+    group: appservice
+    parameters:
+      pipeline_env: "prod"
+      service_git_branch: "master"
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/service-portal.git
+        branch: "#{service_git_branch}"
+        destination: "service-portal"
+    environment_variables:
+      OVERWRITE_SERVICE_GIT_BRANCH: "origin/#{service_git_branch}"
+      CONFIG_ENV: "prod"
+      COMMAND: "apply_kubernetes"
+      DESCRITPION_: "COMMAND=(apply_kubernetes);"
+      ADDITIONAL_PARAMETERS: "--hpaUpdate=false"
+    stages:
+      - deploy: &deploy_service_portal
+          clean_workspace: true
+          jobs:
+            deploy-service-portal:
+              elastic_profile_id: "prod-infra-eks-legacy"
+              tasks:
+                - exec:
+                    working_directory: "service-portal"
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${OVERWRITE_SERVICE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${OVERWRITE_SERVICE_GIT_BRANCH}"
+                - exec:
+                    working_directory: "service-portal"
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "source ./deploy.sh"
+  app-service-web-app-smoke:
+    group: appservice
+    parameters:
+      pipeline_env: "prod"
+      service_git_branch: "smoke"
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/service-portal.git
+        branch: "#{service_git_branch}"
+        destination: "service-portal"
+    environment_variables:
+      OVERWRITE_SERVICE_GIT_BRANCH: "origin/#{service_git_branch}"
+      CONFIG_ENV: "smoke"
+      COMMAND: "apply_kubernetes"
+      DESCRITPION_: "COMMAND=(apply_kubernetes);"
+      ADDITIONAL_PARAMETERS: "--hpaUpdate=false"
+    stages:
+      - deploy: *deploy_service_portal
+  app-service-web-app-pp:
+    group: appservice
+    parameters:
+      pipeline_env: "prod"
+      service_git_branch: "develop"
+    materials:
+      deploy_git:
+        git: git@github.com:mycompany/service-portal.git
+        branch: "#{service_git_branch}"
+        destination: "service-portal"
+    environment_variables:
+      OVERWRITE_SERVICE_GIT_BRANCH: "origin/#{service_git_branch}"
+      CONFIG_ENV: "pp"
+      COMMAND: "apply_kubernetes"
+      DESCRITPION_: "COMMAND=(apply_kubernetes);"
+      ADDITIONAL_PARAMETERS: "--hpaUpdate=false"
+    stages:
+      - deploy: *deploy_service_portal

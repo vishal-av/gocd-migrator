@@ -1,0 +1,70 @@
+pipeline:
+  name: myapp-copy-cms-snapshot-pp-pp
+  identifier: myapp_copy_cms_snapshot_pp_pp
+  projectIdentifier: myapplisation
+  orgIdentifier: default
+  tags: {}
+  properties:
+    ci:
+      codebase:
+        connectorRef: GitHub_Connector
+        repoName: mycompany/myapp-gocd-scripts
+        build:
+          type: branch
+          spec:
+            branch: feature/copy-cms-pp-snapshot
+  variables:
+  - name: aws_profile
+    type: String
+    value: preprod
+    description: 'Migrated from GoCD parameter: aws_profile'
+  - name: myapp_GOCD_SCRIPTS_BRANCH
+    type: String
+    value: feature/copy-cms-pp-snapshot
+    description: 'Migrated from GoCD environment variable: myapp_GOCD_SCRIPTS_BRANCH'
+  stages:
+  - stage:
+      name: Build
+      identifier: build
+      description: "CMS Sync \u2013 migrated from GoCD stage: build"
+      type: Custom
+      spec:
+        execution:
+          steps:
+          - step:
+              type: ShellScript
+              name: CMS Copy
+              identifier: shell_1
+              spec:
+                shell: Bash
+                onDelegate: true
+                source:
+                  type: Inline
+                  spec:
+                    script: 'cd myapp-gocd-scripts && git fetch origin
+
+                      cd myapp-gocd-scripts && git checkout $myapp_GOCD_SCRIPTS_BRANCH
+
+                      cd myapp-gocd-scripts && AWS_PROFILE=<+pipeline.variables.aws_profile> ./copy_cms_meta_dp_pp_to_app_pp.sh'
+                environmentVariables: []
+                outputVariables: []
+              timeout: 10m
+      tags: {}
+      delegateSelectors:
+      - nonprod-terraform-agent
+      failureStrategies:
+      - onFailure:
+          errors:
+          - AllErrors
+          action:
+            type: StageRollback
+_triggers:
+- trigger:
+    name: myapp-copy-cms-snapshot-pp-pp_scheduled
+    identifier: my_sample_pipeline
+    type: Scheduled
+    spec:
+      type: Cron
+      spec:
+        expression: 0 0 8 * * ? *
+    pipelineIdentifier: myapp_copy_cms_snapshot_pp_pp

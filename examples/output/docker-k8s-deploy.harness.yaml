@@ -1,0 +1,402 @@
+pipeline:
+  name: my-sample-pipeline
+  identifier: service_autogen_v0_preprod_us-east-1_component_svc_pipeline
+  projectIdentifier: appservice
+  orgIdentifier: default
+  tags: {}
+  variables:
+    - name: pipeline_env
+      type: String
+      value: preprod
+    - name: elastic_profile_env
+      type: String
+      value: nonprod
+    - name: service_git_branch
+      type: String
+      value: development
+    - name: deploy_git_branch
+      type: String
+      value: development
+    - name: ecr_region
+      type: String
+      value: us-east-1
+    - name: region
+      type: String
+      value: us-east-1
+    - name: OVERWRITE_SERVICE_GIT_BRANCH
+      type: String
+      value: "origin/<+pipeline.variables.service_git_branch>"
+    - name: OVERWRITE_DEPLOY_GIT_BRANCH
+      type: String
+      value: "origin/<+pipeline.variables.deploy_git_branch>"
+    - name: COMMAND
+      type: String
+      value: apply_kubernetes
+    - name: ADDITIONAL_PARAMETERS
+      type: String
+      value: "--hpaUpdate=false"
+    - name: ecr_registry
+      type: String
+      value: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
+    - name: ecr_image_path
+      type: String
+      value: "app/service-component-svc"
+    - name: service_repo
+      type: String
+      value: "git@github.com:mycompany/myapp-service-service.git"
+    - name: deploy_repo
+      type: String
+      value: "git@github.com:mycompany/myapp-service-deploy.git"
+  stages:
+    - stage:
+        name: Build and Prepare
+        identifier: build_and_prepare
+        description: "Build Docker image, push to ECR, generate K8s manifests, upload to Harness File Store"
+        type: Deployment
+        spec:
+          deploymentType: Kubernetes
+          service:
+            serviceRef: k8s_deploy_service
+            serviceInputs: <+input>
+          environment:
+            environmentRef: preprod
+            deployToAll: false
+            infrastructureDefinitions:
+              - identifier: k8s_preprod_us-east-1
+          execution:
+            steps:
+              - step:
+                  type: ShellScript
+                  name: Clone Repositories
+                  identifier: clone_repositories
+                  spec:
+                    shell: Bash
+                    onDelegate: true
+                    source:
+                      type: Inline
+                      spec:
+                        script: |
+                          git clone <+pipeline.variables.service_repo>
+                          cd myapp-service-service
+                          git fetch -p origin && git reset --hard <+pipeline.variables.OVERWRITE_SERVICE_GIT_BRANCH>
+                          cd ..
+
+                          git clone <+pipeline.variables.deploy_repo>
+                          cd myapp-service-deploy
+                          git fetch -p origin && git reset --hard <+pipeline.variables.OVERWRITE_DEPLOY_GIT_BRANCH>
+                    environmentVariables: []
+                    outputVariables: []
+                  timeout: 10m
+              - step:
+                  type: ShellScript
+                  name: Build and Push Docker Image
+                  identifier: build_and_push_image
+                  spec:
+                    shell: Bash
+                    onDelegate: true
+                    source:
+                      type: Inline
+                      spec:
+                        script: |
+                          ./myapp-service-deploy/global-deployment/scripts/build.sh \
+                            myapp-service-service \
+                            <+pipeline.variables.ecr_region> \
+                            <+pipeline.variables.ecr_registry>/<+pipeline.variables.ecr_image_path> \
+                            image.txt \
+                            Dockerfile
+
+                          export IMAGE_URI=$(cat image.txt)
+                          export IMAGE_TAG=$(echo "$IMAGE_URI" | awk -F':' '{print $NF}')
+                    environmentVariables: []
+                    outputVariables:
+                      - name: IMAGE_URI
+                        type: String
+                        value: IMAGE_URI
+                      - name: IMAGE_TAG
+                        type: String
+                        value: IMAGE_TAG
+                  timeout: 20m
+              - step:
+                  type: ShellScript
+                  name: Generate Manifests and Upload to File Store
+                  identifier: generate_manifests_upload
+                  spec:
+                    shell: Bash
+                    onDelegate: true
+                    source:
+                      type: Inline
+                      spec:
+                        script: |
+                          cd myapp-service-service
+                          export IMAGE=<+execution.steps.build_and_push_image.output.outputVariables.IMAGE_URI>
+                          export K8S_CONTEXT=nonprod-us-west-2.pp.mycompany-labs.com
+                          . fetch_config /secret/non-prod/app/service/component-service/preprod-in
+
+                          TARGETS="us-east-1-0-myapplisation-in-pp-us-west-2-preprod us-east-1-1-myapplisation-in-pp-us-west-2-preprod us-east-1-2-myapplisation-in-pp-us-west-2-preprod"
+
+                          for TARGET in $TARGETS; do
+                            ../myapp-service-deploy/global-deployment/scripts/deploy.sh \
+                              <+pipeline.variables.COMMAND> plan \
+                              myapp-service-service component-svc "$TARGET" \
+                              > /tmp/manifest_${TARGET}.yaml
+
+                            MANIFEST_ID="manifest_<+pipeline.sequenceId>_${TARGET}"
+
+                            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+                              -X POST "https://app.harness.io/ng/api/file-store?accountIdentifier=<+account.identifier>&orgIdentifier=<+org.identifier>&projectIdentifier=<+project.identifier>" \
+                              -H "x-api-key: <+secrets.getValue(\"harness_api_token\")>" \
+                              -H "Content-Type: multipart/form-data" \
+                              -F "name=${MANIFEST_ID}" \
+                              -F "identifier=${MANIFEST_ID}" \
+                              -F "type=FILE" \
+                              -F "parentIdentifier=Root" \
+                              -F "fileUsage=MANIFEST_FILE" \
+                              -F "content=@/tmp/manifest_${TARGET}.yaml")
+
+                            if [ "$HTTP_CODE" != "200" ]; then
+                              curl -s -X PUT "https://app.harness.io/ng/api/file-store/${MANIFEST_ID}?accountIdentifier=<+account.identifier>&orgIdentifier=<+org.identifier>&projectIdentifier=<+project.identifier>" \
+                                -H "x-api-key: <+secrets.getValue(\"harness_api_token\")>" \
+                                -H "Content-Type: multipart/form-data" \
+                                -F "name=${MANIFEST_ID}" \
+                                -F "identifier=${MANIFEST_ID}" \
+                                -F "type=FILE" \
+                                -F "parentIdentifier=Root" \
+                                -F "fileUsage=MANIFEST_FILE" \
+                                -F "content=@/tmp/manifest_${TARGET}.yaml"
+                            fi
+                          done
+
+                          export MANIFEST_PATH_0="/manifest_<+pipeline.sequenceId>_us-east-1-0-myapplisation-in-pp-us-west-2-preprod"
+                          export MANIFEST_PATH_1="/manifest_<+pipeline.sequenceId>_us-east-1-1-myapplisation-in-pp-us-west-2-preprod"
+                          export MANIFEST_PATH_2="/manifest_<+pipeline.sequenceId>_us-east-1-2-myapplisation-in-pp-us-west-2-preprod"
+                    environmentVariables: []
+                    outputVariables:
+                      - name: MANIFEST_PATH_0
+                        type: String
+                        value: MANIFEST_PATH_0
+                      - name: MANIFEST_PATH_1
+                        type: String
+                        value: MANIFEST_PATH_1
+                      - name: MANIFEST_PATH_2
+                        type: String
+                        value: MANIFEST_PATH_2
+                  timeout: 20m
+              - step:
+                  type: HarnessApproval
+                  name: Approve Deployment
+                  identifier: approve_deployment
+                  spec:
+                    approvalMessage: "Review build and manifests for <+pipeline.name>. Image: <+pipeline.stages.build_and_prepare.spec.execution.steps.build_and_push_image.output.outputVariables.IMAGE_URI>"
+                    includePipelineExecutionHistory: true
+                    isAutoRejectEnabled: false
+                    approvers:
+                      userGroups:
+                        - account.myapplisation_user
+                      minimumCount: 1
+                      disallowPipelineExecutor: false
+                    approverInputs: []
+                  timeout: 1d
+            rollbackSteps: []
+        tags: {}
+        failureStrategies:
+          - onFailure:
+              errors:
+                - AllErrors
+              action:
+                type: StageRollback
+    - parallel:
+        - stage:
+            name: Deploy us-east-1-0
+            identifier: deploy_us-east-1_0
+            description: "K8s rolling deploy to us-east-1-0-myapplisation-in-pp-us-west-2-preprod"
+            type: Deployment
+            spec:
+              deploymentType: Kubernetes
+              service:
+                serviceRef: k8s_deploy_service
+                serviceInputs:
+                  serviceDefinition:
+                    type: Kubernetes
+                    spec:
+                      manifests:
+                        - manifest:
+                            identifier: k8smanifest
+                            type: K8sManifest
+                            spec:
+                              store:
+                                type: Harness
+                                spec:
+                                  files:
+                                    - <+pipeline.stages.build_and_prepare.spec.execution.steps.generate_manifests_upload.output.outputVariables.MANIFEST_PATH_0>
+                      artifacts:
+                        primary:
+                          primaryArtifactRef: goCD
+                          sources:
+                            - spec:
+                                connectorRef: account.aws_ecr_connector
+                                imagePath: <+pipeline.variables.ecr_image_path>
+                                tag: <+pipeline.stages.build_and_prepare.spec.execution.steps.build_and_push_image.output.outputVariables.IMAGE_TAG>
+                                digest: ""
+                                region: <+pipeline.variables.ecr_region>
+                              identifier: goCD
+                              type: Ecr
+              environment:
+                environmentRef: preprod
+                deployToAll: false
+                infrastructureDefinitions:
+                  - identifier: k8s_preprod_us-east-1
+              execution:
+                steps:
+                  - step:
+                      type: K8sRollingDeploy
+                      name: Rolling Deploy
+                      identifier: rolling_deploy
+                      spec:
+                        skipDryRun: false
+                        pruningEnabled: false
+                      timeout: 10m
+                rollbackSteps:
+                  - step:
+                      type: K8sRollingRollback
+                      name: Rolling Rollback
+                      identifier: rolling_rollback
+                      spec:
+                        pruningEnabled: false
+                      timeout: 10m
+            tags: {}
+            failureStrategies:
+              - onFailure:
+                  errors:
+                    - AllErrors
+                  action:
+                    type: StageRollback
+        - stage:
+            name: Deploy us-east-1-1
+            identifier: deploy_us-east-1_1
+            description: "K8s rolling deploy to us-east-1-1-myapplisation-in-pp-us-west-2-preprod"
+            type: Deployment
+            spec:
+              deploymentType: Kubernetes
+              service:
+                serviceRef: k8s_deploy_service
+                serviceInputs:
+                  serviceDefinition:
+                    type: Kubernetes
+                    spec:
+                      manifests:
+                        - manifest:
+                            identifier: k8smanifest
+                            type: K8sManifest
+                            spec:
+                              store:
+                                type: Harness
+                                spec:
+                                  files:
+                                    - <+pipeline.stages.build_and_prepare.spec.execution.steps.generate_manifests_upload.output.outputVariables.MANIFEST_PATH_1>
+                      artifacts:
+                        primary:
+                          primaryArtifactRef: goCD
+                          sources:
+                            - spec:
+                                connectorRef: account.aws_ecr_connector
+                                imagePath: <+pipeline.variables.ecr_image_path>
+                                tag: <+pipeline.stages.build_and_prepare.spec.execution.steps.build_and_push_image.output.outputVariables.IMAGE_TAG>
+                                digest: ""
+                                region: <+pipeline.variables.ecr_region>
+                              identifier: goCD
+                              type: Ecr
+              environment:
+                environmentRef: preprod
+                deployToAll: false
+                infrastructureDefinitions:
+                  - identifier: k8s_preprod_us-east-1
+              execution:
+                steps:
+                  - step:
+                      type: K8sRollingDeploy
+                      name: Rolling Deploy
+                      identifier: rolling_deploy
+                      spec:
+                        skipDryRun: false
+                        pruningEnabled: false
+                      timeout: 10m
+                rollbackSteps:
+                  - step:
+                      type: K8sRollingRollback
+                      name: Rolling Rollback
+                      identifier: rolling_rollback
+                      spec:
+                        pruningEnabled: false
+                      timeout: 10m
+            tags: {}
+            failureStrategies:
+              - onFailure:
+                  errors:
+                    - AllErrors
+                  action:
+                    type: StageRollback
+        - stage:
+            name: Deploy us-east-1-2
+            identifier: deploy_us-east-1_2
+            description: "K8s rolling deploy to us-east-1-2-myapplisation-in-pp-us-west-2-preprod"
+            type: Deployment
+            spec:
+              deploymentType: Kubernetes
+              service:
+                serviceRef: k8s_deploy_service
+                serviceInputs:
+                  serviceDefinition:
+                    type: Kubernetes
+                    spec:
+                      manifests:
+                        - manifest:
+                            identifier: k8smanifest
+                            type: K8sManifest
+                            spec:
+                              store:
+                                type: Harness
+                                spec:
+                                  files:
+                                    - <+pipeline.stages.build_and_prepare.spec.execution.steps.generate_manifests_upload.output.outputVariables.MANIFEST_PATH_2>
+                      artifacts:
+                        primary:
+                          primaryArtifactRef: goCD
+                          sources:
+                            - spec:
+                                connectorRef: account.aws_ecr_connector
+                                imagePath: <+pipeline.variables.ecr_image_path>
+                                tag: <+pipeline.stages.build_and_prepare.spec.execution.steps.build_and_push_image.output.outputVariables.IMAGE_TAG>
+                                digest: ""
+                                region: <+pipeline.variables.ecr_region>
+                              identifier: goCD
+                              type: Ecr
+              environment:
+                environmentRef: preprod
+                deployToAll: false
+                infrastructureDefinitions:
+                  - identifier: k8s_preprod_us-east-1
+              execution:
+                steps:
+                  - step:
+                      type: K8sRollingDeploy
+                      name: Rolling Deploy
+                      identifier: rolling_deploy
+                      spec:
+                        skipDryRun: false
+                        pruningEnabled: false
+                      timeout: 10m
+                rollbackSteps:
+                  - step:
+                      type: K8sRollingRollback
+                      name: Rolling Rollback
+                      identifier: rolling_rollback
+                      spec:
+                        pruningEnabled: false
+                      timeout: 10m
+            tags: {}
+            failureStrategies:
+              - onFailure:
+                  errors:
+                    - AllErrors
+                  action:
+                    type: StageRollback

@@ -1,0 +1,95 @@
+#!/bin/bash
+# kube_deploy - Deploy to Kubernetes cluster
+# This script handles Kubernetes deployments similar to your GoCD setup
+# Usage: kube_deploy <kube_context> <namespace> [service_name]
+
+set -e
+
+KUBE_CONTEXT=$1
+NAMESPACE=${2:-default}
+SERVICE_NAME=${3:-hs-service}
+
+if [ -z "$KUBE_CONTEXT" ]; then
+    echo "Error: Kubernetes context is required"
+    echo "Usage: kube_deploy <kube_context> <namespace> [service_name]"
+    exit 1
+fi
+
+# Verify IMAGE environment variable is set
+if [ -z "$IMAGE" ]; then
+    echo "Error: IMAGE environment variable is not set"
+    echo "Please set IMAGE to the Docker image to deploy"
+    exit 1
+fi
+
+echo "=== Kubernetes Deployment ==="
+echo "Context: $KUBE_CONTEXT"
+echo "Namespace: $NAMESPACE"
+echo "Service: $SERVICE_NAME"
+echo "Image: $IMAGE"
+
+# Set kubectl context
+echo "Setting kubectl context..."
+kubectl config use-context "$KUBE_CONTEXT"
+
+# Verify connection
+echo "Verifying cluster connection..."
+kubectl cluster-info
+
+# Check if namespace exists, create if not
+if ! kubectl get namespace "$NAMESPACE" >/dev/null 2>&1; then
+    echo "Creating namespace: $NAMESPACE"
+    kubectl create namespace "$NAMESPACE"
+fi
+
+# Apply Kubernetes manifests
+# This assumes your manifests are in the current directory or a specific location
+# Adjust the path based on your repository structure
+
+if [ -d "kubernetes" ]; then
+    MANIFEST_DIR="kubernetes"
+elif [ -d "k8s" ]; then
+    MANIFEST_DIR="k8s"
+elif [ -d "deploy/kubernetes" ]; then
+    MANIFEST_DIR="deploy/kubernetes"
+else
+    echo "Error: Cannot find Kubernetes manifest directory"
+    exit 1
+fi
+
+echo "Using manifests from: $MANIFEST_DIR"
+
+# Replace image placeholder in manifests or use kubectl set image
+# Option 1: If you have a deployment file with placeholder
+if [ -f "$MANIFEST_DIR/deployment.yaml" ]; then
+    # Replace image in deployment
+    sed "s|IMAGE_PLACEHOLDER|${IMAGE}|g" "$MANIFEST_DIR/deployment.yaml" | \
+        kubectl apply -f - -n "$NAMESPACE"
+fi
+
+# Apply all other manifests (service, configmap, etc.)
+for file in "$MANIFEST_DIR"/*.yaml; do
+    if [ "$file" != "$MANIFEST_DIR/deployment.yaml" ]; then
+        kubectl apply -f "$file" -n "$NAMESPACE"
+    fi
+done
+
+# Option 2: Update existing deployment with new image
+# Uncomment if you prefer this approach
+# kubectl set image deployment/"$SERVICE_NAME" "$SERVICE_NAME=$IMAGE" -n "$NAMESPACE" --record
+
+# Wait for rollout to complete
+echo "Waiting for rollout to complete..."
+kubectl rollout status deployment/"$SERVICE_NAME" -n "$NAMESPACE" --timeout=10m
+
+# Get deployment status
+echo "=== Deployment Status ==="
+kubectl get deployment "$SERVICE_NAME" -n "$NAMESPACE"
+kubectl get pods -l app="$SERVICE_NAME" -n "$NAMESPACE"
+
+# Get service endpoints
+echo "=== Service Endpoints ==="
+kubectl get svc -n "$NAMESPACE"
+
+echo "✓ Deployment completed successfully"
+

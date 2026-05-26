@@ -1,0 +1,1775 @@
+format_version: 3
+
+pipelines:
+  platform-sop-degradation-update-template: # This pipeline is not meant to run, only for templates
+    group: myapp
+    parameters:
+      env: "dev|pp|production"
+      match_phase: "pre_match|post_match"
+      match_type: "low|mid|high"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: &degradation_update_materials
+      myapp:
+        git: git@github.com:mycompany/myapp-scripts.git
+        branch: "#{git_branch}"
+        destination: myapp-scripts
+        blacklist:
+          - "**/*"
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - degradation_type_name: ## exactly same key as degradation type choice from https://github.com/mycompany/myapp-scripts/blob/f455e886c1caa7036604dda66ae77aa4e45354ed/matchsop-flagupdates/main.py#L44
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: &degradation_update_jobs
+            degradation_update_job:
+              elastic_profile_id: "#{epid}"
+              tasks:
+                - exec: &install_req_task
+                    working_directory: myapp-scripts
+                    command: "/bin/bash"
+                    arguments:
+                      - "-c"
+                      - "echo #{git_branch} && git fetch -p origin && git reset --hard origin/#{git_branch} && python3 -m pip install -r ./matchsop-flagupdates/requirements.txt --user"
+                - exec: &degradation_update_task
+                    working_directory: myapp-scripts
+                    command: "/bin/bash"
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{vault_path}; set +e; python3 -m matchsop-flagupdates.main --env #{env} --stage ${GO_STAGE_NAME} --phase #{match_phase} --match_type ${match_type};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{env} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - degradation_in_match_name:
+          clean_workspace: true
+          jobs: &degradation_in_match_update_jobs
+            degradation_update_job:
+              elastic_profile_id: "#{epid}"
+              tasks:
+                - exec: *install_req_task
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "/bin/bash"
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{vault_path}; set +e; python3 -m matchsop-flagupdates.main --env #{env} --stage ${GO_STAGE_NAME} --phase #{match_phase} --match_type low;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{env} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+
+  platform-sop-gamepad-scaledown-disable-pre-match-pp:
+    group: myapp
+    parameters:
+      gp_env: "pp"
+      profile: "platform"
+      additional_params: "--disable_scaledown"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+    stages: &update-gamepad-stages-template
+      - update-gamepad: &update-gamepad-stage-template
+          clean_workspace: true
+          jobs:
+            generate:
+              elastic_profile_id: "#{epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo #{git_branch} && git fetch -p origin && git reset --hard origin/#{git_branch} && python3 -m pip install -r ./gamepad/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "/bin/bash"
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{vault_path}; echo #{gp_env}; echo #{profile}; echo #{additional_params}; set +e; python3 -m gamepad.main --env #{gp_env} --profile #{profile} #{additional_params};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{gp_env} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+
+  platform-sop-gamepad-scaledown-disable-pre-match-prod:
+    group: myapp
+    parameters:
+      gp_env: "prod"
+      profile: "platform"
+      additional_params: "--disable_scaledown"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+    stages: *update-gamepad-stages-template
+
+  platform-sop-gamepad-scaledown-enable-post-match-pp:
+    group: myapp
+    parameters:
+      gp_env: "pp"
+      profile: "platform"
+      additional_params: "--enable_scaledown"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+    stages: *update-gamepad-stages-template
+
+  platform-sop-gamepad-scaledown-enable-post-match-prod:
+    group: myapp
+    parameters:
+      gp_env: "prod"
+      profile: "platform"
+      additional_params: "--enable_scaledown"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+    stages: *update-gamepad-stages-template
+
+  match-sop-core-and-dscvry-disable-scaledown-pp:
+    group: myapp
+    parameters:
+      gp_env: "pp"
+      myapp_code_git_branch: "main"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      additional_params: "--disable_scaledown"
+    materials: &gamepad_update_materials
+      myapp:
+        git: git@github.com:mycompany/myapp-scripts.git
+        branch: "#{myapp_code_git_branch}"
+        destination: myapp-scripts
+        blacklist:
+          - "**/*"
+    environment_variables:
+    stages: &gamepad-disable-scaledown-stages
+      - disable-gamepad-scaledown: &gamepad-update-stage
+          clean_workspace: true
+          jobs:
+            update-dscvry-gamepad: &dscvry-gamepad-job
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo #{myapp_code_git_branch} && git fetch -p origin && git reset --hard origin/#{myapp_code_git_branch} && python3 -m pip install -r ./gamepad/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "/bin/bash"
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{myapp_vault_path}; echo #{gp_env}; echo #{additional_params}; set +e; python3 -m gamepad.main --env #{gp_env} --profile platform #{additional_params};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{gp_env} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+            update-core-gamepad: &core-gamepad-job
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo #{myapp_code_git_branch} && git fetch -p origin && git reset --hard origin/#{myapp_code_git_branch} && python3 -m pip install -r ./gamepad/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "/bin/bash"
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{myapp_vault_path}; echo #{gp_env}; echo #{additional_params}; set +e; python3 -m gamepad.main --env #{gp_env} --profile core #{additional_params};"
+
+  match-sop-core-and-dscvry-enable-scaledown-pp:
+    group: myapp
+    parameters:
+      gp_env: "pp"
+      myapp_code_git_branch: "main"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      additional_params: "--enable_scaledown"
+      CDDS_RPM_TH: 3500000
+      CDDS_CPU_TH: 20
+      WAIT_MINS: 30
+    materials: *gamepad_update_materials
+    environment_variables:
+    stages: &gamepad-enable-scaledown-stages
+      - validate-platform-traffic: &validate-dscvry-traffic-stage
+          clean_workspace: true
+          elastic_profile_id: "#{myapp_epid}"
+          tasks:
+            - exec:
+                working_directory: myapp-scripts
+                command: bash
+                arguments:
+                  - "-c"
+                  - "echo #{myapp_code_git_branch} && git fetch -p origin && git reset --hard origin/#{myapp_code_git_branch} && python3 -m pip install -r ./scaledown/requirements.txt --user"
+            - exec:
+                working_directory: myapp-scripts
+                command: "/bin/bash"
+                arguments:
+                  - "-c"
+                  - ". fetch_config #{myapp_vault_path}; set +e; python3 -m scaledown.main --env #{gp_env} --service platform --cdds_rpm_th #{CDDS_RPM_TH} --cdds_cpu_th #{CDDS_CPU_TH} --wait_mins #{WAIT_MINS};
+                    if [ $? != 0 ]; then \
+                      python3 utils/pd_alert.py --env #{gp_env} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                    fi"
+      - enable-gamepad-scaledown: *gamepad-update-stage
+
+  match-sop-core-and-dscvry-disable-scaledown-prod:
+    group: myapp
+    parameters:
+      gp_env: "prod"
+      myapp_code_git_branch: "main"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      additional_params: "--disable_scaledown"
+    materials: *gamepad_update_materials
+    environment_variables:
+    stages: *gamepad-disable-scaledown-stages
+
+  match-sop-core-and-dscvry-enable-scaledown-prod:
+    group: myapp
+    parameters:
+      gp_env: "prod"
+      myapp_code_git_branch: "main"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      additional_params: "--enable_scaledown"
+      CDDS_RPM_TH: 3500000
+      CDDS_CPU_TH: 20
+      WAIT_MINS: 30
+    materials: *gamepad_update_materials
+    environment_variables:
+    stages: *gamepad-enable-scaledown-stages
+
+  platform-sop-lpv-lang-onboard-cw-at-scale-pre-match-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - ulp_fallback:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - lang_onboarding:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_refresh_info:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-lpv-lang-onboard-cw-at-scale-post-match-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - ulp_fallback:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - lang_onboarding:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_refresh_info:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-lpv-lang-onboard-cw-at-scale-pre-match-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - ulp_fallback:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - lang_onboarding:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_refresh_info:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-lpv-lang-onboard-cw-at-scale-post-match-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - ulp_fallback:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - lang_onboarding:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_refresh_info:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_at_scale_max_age:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-autoplay-r2w-cw-at-scale-pre-match-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+      # for disable gamepad auto scale down stage
+      gp_env: "pp"
+      profile: "platform"
+      additional_params: "--disable_scaledown"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - disable-gamepad-scaledown: *update-gamepad-stage-template
+      - autoplay:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_short_circuit:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - pg_offscreen_th:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_android:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_ios:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_web:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-autoplay-r2w-cw-at-scale-post-match-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+      # for enable gamepad auto scale down stage
+      gp_env: "pp"
+      profile: "platform"
+      additional_params: "--enable_scaledown"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - enable-gamepad-scaledown: *update-gamepad-stage-template
+      - autoplay:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_short_circuit:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - pg_offscreen_th:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_revert_android:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_revert_ios:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_revert_web:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-autoplay-r2w-cw-at-scale-pre-match-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+      # for disable gamepad auto scale down stage
+      gp_env: "prod"
+      profile: "platform"
+      additional_params: "--disable_scaledown"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - disable-gamepad-scaledown: *update-gamepad-stage-template
+      - autoplay:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_short_circuit:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - pg_offscreen_th:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_android:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_ios:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_web:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-autoplay-r2w-cw-at-scale-post-match-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+      # for enable gamepad auto scale down stage
+      gp_env: "prod"
+      profile: "platform"
+      additional_params: "--enable_scaledown"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - enable-gamepad-scaledown: *update-gamepad-stage-template
+      - autoplay:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - cw_at_scale_short_circuit:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - pg_offscreen_th:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_revert_android:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_revert_ios:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - wl_store_hydration_revert_web:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-schedule-and-scorecard-post-match-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "low" ## run for all match types
+    stages:
+      - score_polling_enabled:
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - score_polling_frequency:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-schedule-and-scorecard-post-match-prod:
+    group: myapp
+    timer:
+      only_on_changes: no
+      spec: "0 30 8 * * ? *"
+    parameters:
+      env: "production"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "low" ## run for all match types
+    stages:
+      - score_polling_enabled:
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+      - score_polling_frequency:
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-degradation-sop-update-polling-scorecard-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "in_match"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    stages:
+      - update_score_polling_frequency:
+          clean_workspace: true
+          jobs: *degradation_in_match_update_jobs
+
+  platform-degradation-sop-update-polling-scorecard-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "in_match"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    stages:
+      - update_score_polling_frequency:
+          clean_workspace: true
+          jobs: *degradation_in_match_update_jobs
+
+  platform-sop-service-mh-disable-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "pre_match"
+      match_type: "low"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - service_mh:
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-service-mh-enable-pp:
+    group: myapp
+    parameters:
+      env: "pp"
+      match_phase: "post_match"
+      match_type: "low"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - service_mh:
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-service-mh-disable-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "pre_match"
+      match_type: "low"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - service_mh:
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  platform-sop-service-mh-enable-prod:
+    group: myapp
+    parameters:
+      env: "production"
+      match_phase: "post_match"
+      match_type: "low"
+      git_branch: "main"
+      vault_path: "secret/non-prod/app/sy-test"
+      epid: "nonprod-infra-eks-legacy"
+    materials: *degradation_update_materials
+    environment_variables:
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+    stages:
+      - service_mh:
+          approval: ## Only for first stage, for avoiding auto trigger on pipeline update
+            type: manual
+            roles:
+              - myapplisation-user
+          clean_workspace: true
+          jobs: *degradation_update_jobs
+
+  #####################################################################
+  #################### Combined pipelines with core ###################
+  ##### ls nginx warmup, layout switches, caching enable & rule 3 #####
+  #####################################################################
+
+  ## TODO : Pasted as is from previous owners, needs cleanup
+
+  platform-sop-layout-switch-caching-enable-pre-match-pp:
+    group: myapp
+    parameters:
+      ENV: preprod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      elastic_profile_id: "nonprod-infra-eks-legacy"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      gamepad_degradation_vault_path: "secret/non-prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: true
+      degradation_name: "Home Page Caching"
+      data_center: "load"
+      project_name: "hs-core-page-composi"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "enableCaching"
+      myapp_code_git_branch: "main"
+      myapp_env: "pp"
+      myapp_config_name: "test-in"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-nonprod-api-us-west-2"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE: false
+      PRP_HOSTNAME: pp-hf-apix.mycompany.com
+      TF_LOG: DEBUG
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high" ## hint for executor
+    materials: &batch_git_materials
+      core-repo:
+        git: git@github.com:mycompany/hs-core-scripts.git
+        branch: master
+        destination: hs-core-scripts
+        blacklist:
+          - "**/*"
+      cdn-repo:
+        git: git@github.com:mycompany/cdn-api-configuration.git
+        branch: main
+        destination: cdn-scripts
+        blacklist:
+          - "**/*"
+      myapp:
+        git: git@github.com:mycompany/myapp-scripts.git
+        branch: "#{myapp_code_git_branch}"
+        destination: myapp-scripts
+        blacklist:
+          - "**/*"
+    stages:
+      - init: &init
+          clean_workspace: true
+          jobs:
+            init-home-caching-job:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - |
+                        echo "Starting home page caching pipeline"
+
+      - pre-warm-ls-nginx: &pre-warm-ls-nginx
+          clean_workspace: true
+          jobs:
+            running-script-1:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config use-context ${myapp_CLUSTER}"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config current-context"
+                      - "cat ./pre-warm-ls.sh"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - |
+                        echo "Starting script copy"
+                        NO_OF_POD=$(kubectl get pods -l app=layout-service-nginx --namespace=hs-core --no-headers | wc -l)
+                        echo "Number of Pods: ${NO_OF_POD}"
+                        for ((i = 0; i < ${NO_OF_POD}; i=i+4)); do
+                          echo "layout-service-nginx-$i" && kubectl cp ./pre-warm-ls.sh layout-service-nginx-$i:/tmp/ -nhs-core
+                          echo "granting permission script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "chmod +x /tmp/pre-warm-ls.sh"
+                          echo "Executing script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "./tmp/pre-warm-ls.sh"
+                        done
+                    run_if: passed
+            running-script-2:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config use-context ${myapp_CLUSTER}"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config current-context"
+                      - "cat ./pre-warm-ls.sh"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - |
+                        echo "Starting script copy"
+                        NO_OF_POD=$(kubectl get pods -l app=layout-service-nginx --namespace=hs-core --no-headers | wc -l)
+                        echo "Number of Pods: ${NO_OF_POD}"
+                        for ((i = 1; i < ${NO_OF_POD}; i=i+4)); do
+                          echo "layout-service-nginx-$i" && kubectl cp ./pre-warm-ls.sh layout-service-nginx-$i:/tmp/ -nhs-core
+                          echo "granting permission script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "chmod +x /tmp/pre-warm-ls.sh"
+                          echo "Executing script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "./tmp/pre-warm-ls.sh"
+                        done
+                    run_if: passed
+            running-script-3:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config use-context ${myapp_CLUSTER}"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config current-context"
+                      - "cat ./pre-warm-ls.sh"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - |
+                        echo "Starting script copy"
+                        NO_OF_POD=$(kubectl get pods -l app=layout-service-nginx --namespace=hs-core --no-headers | wc -l)
+                        echo "Number of Pods: ${NO_OF_POD}"
+                        for ((i = 2; i < ${NO_OF_POD}; i=i+4)); do
+                          echo "layout-service-nginx-$i" && kubectl cp ./pre-warm-ls.sh layout-service-nginx-$i:/tmp/ -nhs-core
+                          echo "granting permission script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "chmod +x /tmp/pre-warm-ls.sh"
+                          echo "Executing script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "./tmp/pre-warm-ls.sh"
+                        done
+                    run_if: passed
+            running-script-4:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config use-context ${myapp_CLUSTER}"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "kubectl config current-context"
+                      - "cat ./pre-warm-ls.sh"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - |
+                        echo "Starting script copy"
+                        NO_OF_POD=$(kubectl get pods -l app=layout-service-nginx --namespace=hs-core --no-headers | wc -l)
+                        echo "Number of Pods: ${NO_OF_POD}"
+                        for ((i = 3; i < ${NO_OF_POD}; i=i+4)); do
+                          echo "layout-service-nginx-$i" && kubectl cp ./pre-warm-ls.sh layout-service-nginx-$i:/tmp/ -nhs-core
+                          echo "granting permission script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "chmod +x /tmp/pre-warm-ls.sh"
+                          echo "Executing script on layout-service-nginx-$i" && kubectl exec -it layout-service-nginx-$i -n hs-core -- bash -c "./tmp/pre-warm-ls.sh"
+                        done
+                    run_if: passed
+      - web: &platform-matchsop-web
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME} --phase #{match_phase} --match_type ${match_type} --stage web;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - android: &platform-matchsop-android
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME} --phase #{match_phase} --match_type ${match_type} --stage android;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV}  --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - cacheable: &platform-matchsop-cache
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME}  --phase #{match_phase} --match_type ${match_type} --stage cache;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - ios: &platform-matchsop-ios
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME}  --phase #{match_phase} --match_type ${match_type} --stage ios;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - androidtv-appletv: &platform-matchsop-androidtv-appletv
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME}  --phase #{match_phase} --match_type ${match_type} --stage androidtv-appletv;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - rest-all: &platform-matchsop-rest
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME}  --phase #{match_phase} --match_type ${match_type} --stage rest;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV}  --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - wl-cta: &platform-matchsop-wl-cta
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop-flagupdates/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; set +e; python3 -m matchsop-flagupdates.main --env ${myapp_ENV} --stage watchlist_cta --phase #{match_phase} --match_type ${match_type};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - creators_tab_destination_exp: &platform-matchsop-creators-tab-destination-exp
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop-flagupdates/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; set +e; python3 -m matchsop-flagupdates.main --env ${myapp_ENV} --stage creators_tab_destination_exp --phase #{match_phase} --match_type ${match_type};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+      - ld-execution: &ld-execution
+          clean_workspace: true
+          jobs:
+            python-script-executor:
+              clean_workspace: true
+              elastic_profile_id: "#{elastic_profile_id}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "pip3 install -r requirements.txt"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{vault_path} && python3 home-page-caching/home_page_caching.py #{project_name} #{feature_flag_name} #{ENV} #{instruction};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+      - home_page_caching_validate: &home_page_caching_validate
+          clean_workspace: true
+          jobs:
+            python-script-executor:
+              clean_workspace: true
+              elastic_profile_id: "#{elastic_profile_id}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "pip3 install -r requirements.txt"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{vault_path} && python3 home-page-caching/home_page_caching_validation.py #{ENV} #{instruction};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+      - plan-and-apply: &terraform-plan-stage-and-apply
+          clean_workspace: true
+          jobs:
+            tf-init:
+              elastic_profile_id: "#{gocd_agent_prefix}-infra-eks-legacy"
+              artifacts:
+                - build:
+                    source: cdn-scripts/output.json
+                - build:
+                    source: cdn-scripts/plan.out
+              tasks:
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source $HOME/.cargo/env && rustup toolchain install 1.83.0 && rustup default 1.83.0 &&   python3 -m pip install -U pip && python3 -m pip install -r requirements.txt && ./scripts/schemaTest.py ${PRP} #{ENV}"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{COMMON_VAULT_PATH} && ./scripts/shell-files/edgerc.sh;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl -k -L -s https://github.com/akamai/cli/releases/download/v1.5.5/akamai-v1.5.5-linuxamd64 > akamai-cli && chmod +x akamai-cli;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl -k -L -s https://github.com/akamai/cli-terraform/releases/download/v1.2.0/akamai-terraform-1.2.0-linuxamd64 > akamai-terraform && chmod +x akamai-terraform;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "mkdir -p terraform/property/temp/{property-snippets,akamai-import} && cd terraform/property/temp/akamai-import && ./../../../../scripts/shell-files/akamai_import_ac.sh ${PRP} #{ENV} ${PRP_HOSTNAME};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+                        
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source $HOME/.cargo/env && rustup toolchain install 1.83.0 && rustup default 1.83.0 &&  python3 -m pip install -U pip && python3 -m pip install -r requirements.txt && python3 ./scripts/live-toggle.py ${PRP} ${VARIABLE_NAME} ${VARIABLE_VALUE};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    command: bash
+                    working_directory: cdn-scripts/terraform/property
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{COMMON_VAULT_PATH} && ./../../scripts/shell-files/terraform_init_ac.sh ${PRP} #{ENV} gocd;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    command: bash
+                    working_directory: cdn-scripts/terraform/property
+                    arguments:
+                      - "-c"
+                      - "if [ ${IMPORT_TF_STATE} != false ]; then \
+                              . fetch_config #{COMMON_VAULT_PATH} && ./../../scripts/shell-files/terraform_import.sh ${PRP} #{ENV} gocd;
+                              fi;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+
+                - exec:
+                    command: bash
+                    working_directory: cdn-scripts/terraform/property
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{COMMON_VAULT_PATH} && ./../../scripts/shell-files/terraform_apply_retry.sh ${PRP} #{ENV} `git log -1 --pretty=format:'%ae'`;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+      # - apply: &terraform-apply-stage
+      #     clean_workspace: true
+      #     jobs:
+      #       tf-apply:
+      #         elastic_profile_id: "#{gocd_agent_prefix}-infra-eks-legacy"
+      #         tasks:
+      #           - fetch:
+      #               run_if: any
+      #               artifact_origin: gocd
+      #               stage: plan
+      #               job: tf-init
+      #               is_file: yes
+      #               source: plan.out
+      #               destination: cdn-scripts/terraform/property
+      #           - exec:
+      #               command: bash
+      #               working_directory: cdn-scripts/terraform/property
+      #               arguments:
+      #                 - "-c"
+      #                 - " terraform-v0.13 init &&  terraform-v0.13 workspace select ${PRP}-#{ENV}-toggle ||  terraform-v0.13 workspace new ${PRP}-#{ENV}-toggle;
+      #                   if [ $? != 0 ]; then \
+      #                     python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+      #                   fi"
+      #           - exec:
+      #               working_directory: cdn-scripts/terraform/property
+      #               command: bash
+      #               arguments:
+      #                 - "-c"
+      #                 - "terraform-v0.13 apply plan.out;
+      #                   if [ $? != 0 ]; then \
+      #                     python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+      #                   fi"
+
+      - redirect-enable-notf: &akamai-hf-apix-toggle-NoTF
+          clean_workspace: true
+          jobs:
+            variable_value_change:
+              clean_workspace: true
+              elastic_profile_id: "#{gocd_agent_prefix}-infra-eks-legacy"
+              tasks:
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{COMMON_VAULT_PATH} && ./scripts/shell-files/edgerc.sh"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source $HOME/.cargo/env && rustup toolchain install 1.83.0 && rustup default 1.83.0 && python3 -m pip install -U pip && python3 -m pip install -r requirements.txt && python3 scripts/LIVE_toggle.py ${PRP_ID} ${VARIABLE_NAME_1} ${VARIABLE_VALUE_1}"
+
+      - rule3-validation: &rule3-validation
+          clean_workspace: true
+          jobs:
+            python-script-executor:
+              clean_workspace: true
+              elastic_profile_id: "#{elastic_profile_id}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "pip3 install -r requirements.txt"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "python3 home-page-caching/validateRule3.py #{ENV} #{instruction};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage rule3-validation;
+                        fi"
+      - toggle-gamepad-degradation-flag: &toggle-gamepad-degradation-flag
+          clean_workspace: true
+          jobs:
+            python-script-executor:
+              clean_workspace: true
+              elastic_profile_id: "#{elastic_profile_id}"
+              tasks:
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "pip3 install -r requirements.txt"
+                - exec:
+                    working_directory: hs-core-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{gamepad_degradation_vault_path} && python3 utils/gamepad_degradation_lever_inform.py --degradationId #{degradation_id} --degradationValue #{degradation_value} --dataCenter #{data_center} --degradationName '#{degradation_name}' --source platform-matchsop-ld-update --stage toggle-gamepad-degradation-flag;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage toggle-gamepad-degradation-flag;
+                        fi"
+      - completion-alert: &complete
+          clean_workspace: true
+          jobs:
+            update:
+              elastic_profile_id: "#{myapp_epid}"
+              tasks:
+                - exec:
+                    working_directory: myapp-scripts
+                    command: "bash"
+                    arguments:
+                      - "-c"
+                      - "echo ${myapp_CODE_GIT_BRANCH} && git fetch -p origin && git reset --hard ${myapp_CODE_GIT_BRANCH} && python3 -m pip install -r ./matchsop/requirements.txt --user"
+                - exec:
+                    working_directory: myapp-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config ${myapp_VAULT_PATH}; echo ${myapp_ENV}; echo ${myapp_CONFIG_NAME}; set +e; python3 -m matchsop.main --env ${myapp_ENV} --name ${myapp_CONFIG_NAME} --phase #{match_phase} --match_type ${match_type} --stage completion;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env ${myapp_ENV} --source ${GO_PIPELINE_NAME} --stage ${GO_STAGE_NAME}; exit 1;
+                        fi"
+
+  platform-sop-layout-switch-caching-enable-pre-match-pp-v2:
+    group: myapp
+    parameters:
+      ENV: preprod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      elastic_profile_id: "nonprod-infra-eks-legacy"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      project_name: "hs-core-page-composi"
+      gamepad_degradation_vault_path: "secret/non-prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: true
+      degradation_name: "Home Page Caching"
+      data_center: "load"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "enableCaching"
+      myapp_code_git_branch: "main"
+      myapp_env: "pp"
+      myapp_config_name: "test-in"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-nonprod-api-us-west-2"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE: false
+      PRP_HOSTNAME: pp-hf-apix.mycompany.com
+      TF_LOG: DEBUG
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high" ## hint for executor
+    materials: 
+      core-repo:
+        git: git@github.com:mycompany/hs-core-scripts.git
+        branch: fix/CORE-30063-minor
+        destination: hs-core-scripts
+        blacklist:
+          - "**/*"
+      cdn-repo:
+        git: git@github.com:mycompany/cdn-api-configuration.git
+        branch: main
+        destination: cdn-scripts
+        blacklist:
+          - "**/*"
+      myapp:
+        git: git@github.com:mycompany/myapp-scripts.git
+        branch: "#{myapp_code_git_branch}"
+        destination: myapp-scripts
+        blacklist:
+          - "**/*"
+    stages:
+      - init: *init
+      #- pre-warm-ls-nginx: *pre-warm-ls-nginx
+      - web: *platform-matchsop-web
+      - android: *platform-matchsop-android
+      - cacheable: *platform-matchsop-cache
+      - ios: *platform-matchsop-ios
+      - androidtv-appletv: *platform-matchsop-androidtv-appletv
+      - rest-all: *platform-matchsop-rest
+      - wl-cta: *platform-matchsop-wl-cta
+      - creators_tab_destination_exp: *platform-matchsop-creators-tab-destination-exp
+      - ld-execution: *ld-execution
+      - home_page_caching_validate: *home_page_caching_validate
+      - plan: &terraform-plan-stage-v2
+          clean_workspace: true
+          jobs:
+            tf-init:
+              elastic_profile_id: "#{gocd_agent_prefix}-infra-eks-legacy"
+              artifacts:
+                - build:
+                    source: cdn-scripts/output.json
+                - build:
+                    source: cdn-scripts/plan.out
+              tasks:
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source $HOME/.cargo/env && rustup toolchain install 1.83.0 && rustup default 1.83.0 && python3 -m pip install -U pip && python3 -m pip install -r requirements.txt && ./scripts/schemaTest.py ${PRP} #{ENV}"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{COMMON_VAULT_PATH} && ./scripts/shell-files/edgerc.sh;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl -k -L -s https://github.com/akamai/cli/releases/download/v1.5.5/akamai-v1.5.5-linuxamd64 > akamai-cli && chmod +x akamai-cli;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl -k -L -s https://github.com/akamai/cli-terraform/releases/download/v1.2.0/akamai-terraform-1.2.0-linuxamd64 > akamai-terraform && chmod +x akamai-terraform;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "mkdir -p terraform/property/temp/{property-snippets,akamai-import} && cd terraform/property/temp/akamai-import && ./../../../../scripts/shell-files/akamai_import_ac.sh ${PRP} #{ENV} ${PRP_HOSTNAME};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                      command: bash
+                      working_directory: cdn-scripts/terraform/property
+                      arguments:
+                        - "-c"
+                        - ". fetch_config #{COMMON_VAULT_PATH} && ./../../scripts/shell-files/terraform_init_ac.sh ${PRP} #{ENV} gocd;
+                          if [ $? != 0 ]; then \
+                            python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                          fi"
+
+                - exec:
+                    command: bash
+                    working_directory: cdn-scripts/terraform/property
+                    arguments:
+                      - "-c"
+                      - "if [ ${IMPORT_TF_STATE} != false ]; then \
+                              . fetch_config #{COMMON_VAULT_PATH} && ./../../scripts/shell-files/terraform_import.sh ${PRP} #{ENV} gocd;
+                              fi;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    working_directory: cdn-scripts
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source $HOME/.cargo/env && rustup toolchain install 1.83.0 && rustup default 1.83.0 && python3 -m pip install -U pip && python3 -m pip install -r requirements.txt && python3 ./scripts/live-toggle.py ${PRP} ${VARIABLE_NAME} ${VARIABLE_VALUE};
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+
+                - exec:
+                    command: bash
+                    working_directory: cdn-scripts/terraform/property
+                    arguments:
+                      - "-c"
+                      - ". fetch_config #{COMMON_VAULT_PATH} && ./../../scripts/shell-files/terraform_apply_retry.sh ${PRP} #{ENV} `git log -1 --pretty=format:'%ae'`;
+                        if [ $? != 0 ]; then \
+                          python3 utils/pd_alert.py --env #{myapp_env}  --source platform-matchsop-ld-update --stage ld-execution;
+                        fi"
+      - toggle-gamepad-degradation-flag: *toggle-gamepad-degradation-flag
+      - rule3-validation: *rule3-validation
+      - completion-alert: *complete
+
+  platform-sop-layout-switch-caching-disable-post-match-pp-v2:
+    group: myapp
+    parameters:
+      ENV: preprod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      elastic_profile_id: "nonprod-infra-eks-legacy"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      project_name: "hs-core-page-composi"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "disableCaching"
+      gamepad_degradation_vault_path: "secret/non-prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: false
+      degradation_name: "Home Page Caching"
+      data_center: "load"
+      myapp_code_git_branch: "main"
+      myapp_env: "pp"
+      myapp_config_name: "test-in"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-nonprod-api-us-west-2"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE: true
+      PRP_HOSTNAME: pp-hf-apix.mycompany.com
+      TF_LOG: DEBUG
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high"
+    materials: *batch_git_materials
+    stages:
+      - toggle-gamepad-degradation-flag: *toggle-gamepad-degradation-flag
+      - init: *init
+      - plan: *terraform-plan-stage-v2
+      - ld-execution: *ld-execution
+      - home_page_caching_validate: *home_page_caching_validate
+      - wl-cta: *platform-matchsop-wl-cta
+      - creators_tab_destination_exp: *platform-matchsop-creators-tab-destination-exp
+      - web: *platform-matchsop-web
+      - android: *platform-matchsop-android
+      - cacheable: *platform-matchsop-cache
+      - ios: *platform-matchsop-ios
+      - androidtv-appletv: *platform-matchsop-androidtv-appletv
+      - rest-all: *platform-matchsop-rest
+      - completion-alert: *complete
+
+  platform-sop-layout-switch-caching-test-pre-match-pp-v2:
+    group: myapp
+    parameters:
+      ENV: preprod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      elastic_profile_id: "nonprod-infra-eks-legacy"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      project_name: "hs-core-page-composi"
+      gamepad_degradation_vault_path: "secret/non-prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: true
+      degradation_name: "Home Page Caching"
+      data_center: "load"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "enableCaching"
+      myapp_code_git_branch: "main"
+      myapp_env: "pp"
+      myapp_config_name: "test-in"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-nonprod-api-us-west-2"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE: false
+      PRP_HOSTNAME: pp-hf-apix.mycompany.com
+      TF_LOG: DEBUG
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high" ## hint for executor
+    materials: 
+      core-repo:
+        git: git@github.com:mycompany/hs-core-scripts.git
+        branch: fix/CORE-30063-minor
+        destination: hs-core-scripts
+        blacklist:
+          - "**/*"
+      cdn-repo:
+        git: git@github.com:mycompany/cdn-api-configuration.git
+        branch: main
+        destination: cdn-scripts
+        blacklist:
+          - "**/*"
+      myapp:
+        git: git@github.com:mycompany/myapp-scripts.git
+        branch: "#{myapp_code_git_branch}"
+        destination: myapp-scripts
+        blacklist:
+          - "**/*"
+    stages:
+      - rule3-validation: *rule3-validation
+
+  platform-sop-layout-switch-caching-disable-post-match-pp:
+    group: myapp
+    parameters:
+      ENV: preprod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      elastic_profile_id: "nonprod-infra-eks-legacy"
+      gamepad_degradation_vault_path: "secret/non-prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: false
+      degradation_name: "Home Page Caching"
+      data_center: "load"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      project_name: "hs-core-page-composi"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "disableCaching"
+      myapp_code_git_branch: "main"
+      myapp_env: "pp"
+      myapp_config_name: "test-in"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "nonprod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-nonprod-api-us-west-2"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE: true
+      PRP_HOSTNAME: pp-hf-apix.mycompany.com
+      TF_LOG: DEBUG
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high"
+    materials: *batch_git_materials
+    stages:
+      - toggle-gamepad-degradation-flag: *toggle-gamepad-degradation-flag
+      - init: *init
+      - plan-and-apply: *terraform-plan-stage-and-apply
+      - ld-execution: *ld-execution
+      - home_page_caching_validate: *home_page_caching_validate
+      - wl-cta: *platform-matchsop-wl-cta
+      - creators_tab_destination_exp: *platform-matchsop-creators-tab-destination-exp
+      - web: *platform-matchsop-web
+      - android: *platform-matchsop-android
+      - cacheable: *platform-matchsop-cache
+      - ios: *platform-matchsop-ios
+      - androidtv-appletv: *platform-matchsop-androidtv-appletv
+      - rest-all: *platform-matchsop-rest
+      - completion-alert: *complete
+
+  platform-sop-layout-switch-caching-enable-pre-match-prod:
+    group: myapp
+    parameters:
+      elastic_profile_id: "prod-infra-eks-legacy"
+      ENV: prod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      project_name: "hs-core-page-composi"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "enableCaching"
+      myapp_code_git_branch: "main"
+      myapp_env: "production"
+      gamepad_degradation_vault_path: "secret/prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: true
+      degradation_name: "Home Page Caching"
+      data_center: "sgp"
+      myapp_config_name: "event-processor"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "prod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-prod-api-us-east-1"
+      match_phase: "pre_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      PRP_ID: prp_923313
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_NAME_1: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE_1: false
+      VARIABLE_VALUE: false
+      PRP_HOSTNAME: hf-apix.mycompany.com
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high"
+    materials: *batch_git_materials
+    stages:
+      - init: *init
+      #- pre-warm-ls-nginx: *pre-warm-ls-nginx
+      - web: *platform-matchsop-web
+      - android: *platform-matchsop-android
+      - cacheable: *platform-matchsop-cache
+      - ios: *platform-matchsop-ios
+      - androidtv-appletv: *platform-matchsop-androidtv-appletv
+      - rest-all: *platform-matchsop-rest
+      - wl-cta: *platform-matchsop-wl-cta
+      - ld-execution: *ld-execution
+      - home_page_caching_validate: *home_page_caching_validate
+      - redirect-disable-notf: *akamai-hf-apix-toggle-NoTF
+      - toggle-gamepad-degradation-flag: *toggle-gamepad-degradation-flag
+      - completion-alert: *complete
+
+  platform-sop-layout-switch-caching-disable-post-match-prod:
+    group: myapp
+    parameters:
+      elastic_profile_id: "prod-infra-eks-legacy"
+      ENV: prod
+      COMMON_VAULT_PATH: "secret/non-prod/cdn-api-configuration"
+      gocd_agent_prefix: "nonprod"
+      vault_path: "secret/non-prod/hs-core-configuration"
+      project_name: "hs-core-page-composi"
+      feature_flag_name: "core.page-caching.enable.home"
+      instruction: "disableCaching"
+      gamepad_degradation_vault_path: "secret/prod/infra/infra-dashboard/social-access-key"
+      degradation_id: "1"
+      degradation_value: false
+      degradation_name: "Home Page Caching"
+      data_center: "sgp"
+      myapp_code_git_branch: "main"
+      myapp_env: "production"
+      myapp_config_name: "event-processor"
+      myapp_vault_path: "secret/non-prod/app/sy-test"
+      myapp_epid: "prod-infra-eks-legacy"
+      myapp_cluster: "hs-eks-prod-api-us-east-1"
+      match_phase: "post_match"
+      match_type: "" #no default, enforce executor to input match_type
+    environment_variables:
+      PRP: hf-apix
+      PRP_ID: prp_923313
+      IMPORT_TF_STATE: false
+      VARIABLE_NAME: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_NAME_1: PMUSER_HF_TO_APIX_REDIRECT
+      VARIABLE_VALUE_1: true
+      VARIABLE_VALUE: true
+      PRP_HOSTNAME: hf-apix.mycompany.com
+      myapp_CODE_GIT_BRANCH: "origin/#{myapp_code_git_branch}"
+      myapp_ENV: "#{myapp_env}"
+      myapp_CONFIG_NAME: "#{myapp_config_name}"
+      myapp_VAULT_PATH: "#{myapp_vault_path}"
+      myapp_CLUSTER: "#{myapp_cluster}"
+      match_type: "#{match_type}" ## passed an env from orchestrator pipeline, hence don't change env key
+      match_type_values: "low|mid|high"
+    materials: *batch_git_materials
+    stages:
+      - toggle-gamepad-degradation-flag: *toggle-gamepad-degradation-flag
+      - init: *init
+      - redirect-enable-notf: *akamai-hf-apix-toggle-NoTF
+      - ld-execution: *ld-execution
+      - home_page_caching_validate: *home_page_caching_validate
+      - wl-cta: *platform-matchsop-wl-cta
+      - web: *platform-matchsop-web
+      - android: *platform-matchsop-android
+      - cacheable: *platform-matchsop-cache
+      - ios: *platform-matchsop-ios
+      - androidtv-appletv: *platform-matchsop-androidtv-appletv
+      - rest-all: *platform-matchsop-rest
+      - completion-alert: *complete

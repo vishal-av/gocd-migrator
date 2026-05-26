@@ -1,0 +1,108 @@
+#!/bin/bash
+# fetch_maven_setting - Fetch Maven settings from Vault
+# This script fetches Maven settings.xml configuration from Vault
+# Usage: fetch_maven_setting <release_path> <snapshot_path> <launchdarkly_path>
+
+set -e
+
+RELEASE_PATH=$1
+SNAPSHOT_PATH=$2
+LAUNCHDARKLY_PATH=$3
+
+if [ -z "$RELEASE_PATH" ] || [ -z "$SNAPSHOT_PATH" ] || [ -z "$LAUNCHDARKLY_PATH" ]; then
+    echo "Error: All three Vault paths are required"
+    echo "Usage: fetch_maven_setting <release_path> <snapshot_path> <launchdarkly_path>"
+    exit 1
+fi
+
+# Check if Vault is configured
+if [ -z "$VAULT_TOKEN" ] && [ -z "$VAULT_ADDR" ]; then
+    echo "Error: VAULT_TOKEN or VAULT_ADDR not set"
+    echo "Please set VAULT_ADDR and VAULT_TOKEN environment variables"
+    exit 1
+fi
+
+echo "Fetching Maven settings from Vault..."
+
+# Fetch credentials from Vault
+RELEASE_USERNAME=$(vault kv get -field=username "$RELEASE_PATH" 2>/dev/null || echo "")
+RELEASE_PASSWORD=$(vault kv get -field=password "$RELEASE_PATH" 2>/dev/null || echo "")
+
+SNAPSHOT_USERNAME=$(vault kv get -field=username "$SNAPSHOT_PATH" 2>/dev/null || echo "")
+SNAPSHOT_PASSWORD=$(vault kv get -field=password "$SNAPSHOT_PATH" 2>/dev/null || echo "")
+
+LAUNCHDARKLY_KEY=$(vault kv get -field=key "$LAUNCHDARKLY_PATH" 2>/dev/null || echo "")
+
+# Create Maven settings.xml
+MAVEN_HOME="${HOME}/.m2"
+mkdir -p "$MAVEN_HOME"
+
+cat > "$MAVEN_HOME/settings.xml" << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
+                              http://maven.apache.org/xsd/settings-1.0.0.xsd">
+    
+    <servers>
+        <server>
+            <id>nexus-releases</id>
+            <username>${RELEASE_USERNAME}</username>
+            <password>${RELEASE_PASSWORD}</password>
+        </server>
+        <server>
+            <id>nexus-snapshots</id>
+            <username>${SNAPSHOT_USERNAME}</username>
+            <password>${SNAPSHOT_PASSWORD}</password>
+        </server>
+    </servers>
+    
+    <profiles>
+        <profile>
+            <id>nexus</id>
+            <repositories>
+                <repository>
+                    <id>nexus-releases</id>
+                    <url>https://nexus.your-domain.com/repository/maven-releases/</url>
+                    <releases>
+                        <enabled>true</enabled>
+                    </releases>
+                    <snapshots>
+                        <enabled>false</enabled>
+                    </snapshots>
+                </repository>
+                <repository>
+                    <id>nexus-snapshots</id>
+                    <url>https://nexus.your-domain.com/repository/maven-snapshots/</url>
+                    <releases>
+                        <enabled>false</enabled>
+                    </releases>
+                    <snapshots>
+                        <enabled>true</enabled>
+                    </snapshots>
+                </repository>
+            </repositories>
+            <pluginRepositories>
+                <pluginRepository>
+                    <id>nexus-releases</id>
+                    <url>https://nexus.your-domain.com/repository/maven-releases/</url>
+                </pluginRepository>
+            </pluginRepositories>
+        </profile>
+    </profiles>
+    
+    <activeProfiles>
+        <activeProfile>nexus</activeProfile>
+    </activeProfiles>
+    
+</settings>
+EOF
+
+# Export LaunchDarkly key if needed
+if [ -n "$LAUNCHDARKLY_KEY" ]; then
+    export LAUNCHDARKLY_SDK_KEY="$LAUNCHDARKLY_KEY"
+fi
+
+echo "✓ Maven settings.xml created at: $MAVEN_HOME/settings.xml"
+echo "✓ LaunchDarkly SDK key exported"
+

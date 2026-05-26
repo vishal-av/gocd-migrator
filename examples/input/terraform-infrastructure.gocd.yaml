@@ -1,0 +1,451 @@
+format_version: 3
+pipelines:
+  # KUBERNETES (K8S) based deployments
+  myapp-web-service-k8s-build:
+    group: myapplisation
+    materials:
+      codebase:
+        git: git@github.com:mycompany/myapp-web-service.git
+        branch: development
+        destination: myapp-web-service
+        blacklist:
+        - "**/*"
+    environment_variables:
+      myapp_AB_SERVICE_BRANCH: development
+    parameters:
+      docker_registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+      image_name: myapplisation/myapp-web-service
+      region: us-east-1
+    stages:
+    - build: &build
+        clean_workspace: true
+        jobs:
+          docker-build:
+            elastic_profile_id: prod-build-agent
+            tasks:
+            - exec:
+                command: bash
+                working_directory: myapp-web-service
+                arguments:
+                - "-c"
+                - "git fetch origin"
+            - exec:
+                command: bash
+                working_directory: myapp-web-service
+                arguments:
+                - "-c"
+                - "git checkout $myapp_AB_SERVICE_BRANCH"
+            - exec:
+                command: bash
+                working_directory: myapp-web-service/svc
+                arguments:
+                - "-c"
+                - "echo #{docker_registry}/#{image_name}:$(git rev-parse HEAD) > image_ref"
+            - exec:
+                command: bash
+                working_directory: myapp-web-service/svc
+                arguments:
+                - "-c"
+                - "DOCKER_BUILDKIT=1 docker build --ssh github=/home/go/.ssh/github_rsa -t $(cat image_ref) ."
+            - exec:
+                command: bash
+                working_directory: myapp-web-service/svc
+                arguments:
+                - "-c"
+                - "$(aws ecr get-login --no-include-email --region #{region}) && docker push $(cat image_ref)"
+            artifacts:
+              - build:
+                  source: myapp-web-service/svc/image_ref
+
+  myapp-web-service-k8s-build-prod:
+    group: myapplisation
+    materials:
+      codebase:
+        git: git@github.com:mycompany/myapp-web-service.git
+        branch: master
+        destination: myapp-web-service
+        blacklist:
+        - "**/*"
+    environment_variables:
+      myapp_AB_SERVICE_BRANCH: master
+    parameters:
+      docker_registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+      image_name: myapplisation/myapp-web-service
+      region: us-east-1
+    stages:
+    - build: *build
+
+  myapp-web-service-k8s-deploy-dev:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-dev
+        stage: terraform-apply
+    environment_variables:
+      ADDITIONAL_PARAMETERS: "--hpaUpdate=false"
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-dev-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: dev
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-dev
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: &kube-deploy
+        clean_workspace: true
+        approval:
+          type: manual
+          roles:
+            - myapplisation-user
+        jobs:
+          deploy:
+            environment_variables:
+              ADDITIONAL_PARAMETERS: "$ADDITIONAL_PARAMETERS"
+              VAULT_PATH: "secret/#{vault_env}/app/myapp-web-service/#{env}-#{region_short}-#{hs_market}"
+            elastic_profile_id: "#{eap}-infra-eks-legacy"
+            tasks:
+            - fetch:
+                pipeline: "#{upstream_pipeline}"
+                stage: build
+                job: docker-build
+                is_file: yes
+                source: image_ref
+            - fetch:
+                pipeline: "#{commons_upstream_pipeline}"
+                stage: terraform-apply
+                job: terraform-apply
+                is_file: yes
+                source: "#{commons_upstream_sh_file}"
+            - exec:
+                command: bash
+                arguments:
+                  - "-c"
+                  - "export IMAGE=$(cat image_ref) && export APP_ID=#{k8s_app_id} && source #{commons_upstream_sh_file} && && kube_deploy #{k8s_cluster} hs-service"
+
+  myapp-web-service-k8s-destroy-dev:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-dev
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-dev-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: dev
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-dev
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-destroy: &kube-destroy
+        clean_workspace: true
+        approval:
+          type: manual
+          roles:
+            - myapplisation-user
+        jobs:
+          destroy:
+            environment_variables:
+              VAULT_PATH: "secret/#{vault_env}/app/myapp-web-service/#{env}-#{region_short}-#{hs_market}"
+            elastic_profile_id: "#{eap}-infra-eks-legacy"
+            tasks:
+            - fetch:
+                pipeline: "#{upstream_pipeline}"
+                stage: build
+                job: docker-build
+                is_file: yes
+                source: image_ref
+            - fetch:
+                pipeline: "#{commons_upstream_pipeline}"
+                stage: terraform-apply
+                job: terraform-apply
+                is_file: yes
+                source: "#{commons_upstream_sh_file}"
+            - exec:
+                command: bash
+                arguments:
+                  - "-c"
+                  - "export IMAGE=$(cat image_ref) && export APP_ID=#{k8s_app_id} && source #{commons_upstream_sh_file} && kube_delete #{k8s_cluster} hs-service"
+
+
+  myapp-web-service-k8s-config-deploy:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-dev
+        stage: terraform-apply
+      mygit:
+        git: git@github.com:mycompany/myapp-web-service.git
+        branch: development
+    environment_variables:
+      myapp_AB_SERVICE_BRANCH: development
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-dev-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: dev
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-dev
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+      - kube-deploy: &kube-deploy-config
+          clean_workspace: true
+          approval:
+            type: manual
+            roles:
+              - myapplisation-user
+          jobs:
+            deploy:
+              environment_variables:
+                ADDITIONAL_PARAMETERS: "$ADDITIONAL_PARAMETERS:"
+                VAULT_PATH: "secret/#{vault_env}/app/myapp-web-service/#{env}-#{region_short}-#{hs_market}"
+              elastic_profile_id: "#{eap}-infra-eks-legacy"
+              tasks:
+                - fetch:
+                    pipeline: "#{upstream_pipeline}"
+                    stage: build
+                    job: docker-build
+                    is_file: yes
+                    source: image_ref
+                - fetch:
+                    pipeline: "#{commons_upstream_pipeline}"
+                    stage: terraform-apply
+                    job: terraform-apply
+                    is_file: yes
+                    source: "#{commons_upstream_sh_file}"
+                - exec:
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "git fetch origin && git checkout $myapp_AB_SERVICE_BRANCH"
+                - exec:
+                    command: bash
+                    arguments:
+                      - "-c"
+                      - "export IMAGE=$(cat image_ref) && export APP_ID=#{k8s_app_id} && source #{commons_upstream_sh_file} && echo $LPV_DAX_ENDPOINT && echo $ES_ENDPOINT && kube_deploy #{k8s_cluster} hs-service"
+
+  myapp-web-service-k8s-deploy-load:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-load
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-load-us-east-1.load-us-east-1
+      k8s_cluster: load-us-east-1.ld.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: load
+      region_short: us-east-1
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-load
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: *kube-deploy
+
+  myapp-web-service-k8s-destroy-load:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-load
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-load-us-east-1.load-us-east-1
+      k8s_cluster: load-us-east-1.ld.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: load
+      region_short: us-east-1
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-load
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-destroy: *kube-destroy
+
+  myapp-web-service-k8s-deploy-qa:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-qa
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-qa-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: qa
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-qa
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: *kube-deploy
+
+  myapp-web-service-k8s-destroy-qa:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-qa
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-qa-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: qa
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-qa
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-destroy: *kube-destroy
+
+  myapp-web-service-k8s-deploy-pp-us-east-1:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-pp-in
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-pp-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: pp
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-pp-in
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: *kube-deploy
+
+  myapp-web-service-k8s-deploy-pp-use1:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-pp-us
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-na-pp-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: pp
+      region_short: use1
+      hs_market: us
+      commons_upstream_pipeline: myapp-commons-pp-us
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: *kube-deploy
+
+  myapp-web-service-k8s-destroy-pp-us-east-1:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-pp-in
+        stage: terraform-apply
+    parameters:
+      eap: nonprod
+      k8s_app_id: myapp-web-service.myapplisation-in-pp-us-west-2.nonprod-us-west-2
+      k8s_cluster: nonprod-us-west-2.pp.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build
+      vault_env: non-prod
+      env: pp
+      region_short: us-west-2
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-pp-in
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-destroy: *kube-destroy
+
+  myapp-web-service-k8s-deploy-prod-us-east-1:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build-prod
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-prod-in
+        stage: terraform-apply
+    parameters:
+      eap: prod
+      k8s_app_id: myapp-web-service.myapplisation-in-prod-us-east-1.prod-us-east-1
+      k8s_cluster: prod-us-east-1.k8s.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build-prod
+      vault_env: prod
+      env: prod
+      region_short: us-east-1
+      hs_market: in
+      commons_upstream_pipeline: myapp-commons-prod-in
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: *kube-deploy
+
+  myapp-web-service-k8s-deploy-prod-use1:
+    group: myapplisation
+    materials:
+      upstream:
+        pipeline: myapp-web-service-k8s-build-prod
+        stage: build
+      terraform_commons_dependency:
+        pipeline: myapp-commons-prod-us
+        stage: terraform-apply
+    parameters:
+      eap: prod
+      k8s_app_id: myapp-web-service.myapplisation-na-prod-use1.prod-use1
+      k8s_cluster: prod-use1.k8s.mycompany-labs.com
+      upstream_pipeline: myapp-web-service-k8s-build-prod
+      vault_env: prod
+      env: prod
+      region_short: use1
+      hs_market: us
+      commons_upstream_pipeline: myapp-commons-prod-us
+      commons_upstream_sh_file: myapp_commons_outputs.sh
+    stages:
+    - kube-deploy: *kube-deploy

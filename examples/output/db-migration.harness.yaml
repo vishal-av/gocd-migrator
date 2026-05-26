@@ -1,0 +1,286 @@
+pipeline:
+  name: my-sample-pipeline
+  identifier: my_sample_pipeline
+  projectIdentifier: appservice
+  orgIdentifier: default
+  tags: {}
+  description: DB Migration pipeline migrated from GoCD
+  properties:
+    ci:
+      codebase:
+        connectorRef: GitHub_Connector
+        repoName: mycompany/myapp-service-deploy
+        build:
+          type: branch
+          spec:
+            branch: development
+  variables:
+  - name: pipeline_env
+    type: String
+    value: dev
+    description: 'Migrated from GoCD parameter: pipeline_env'
+  - name: elastic_profile_env
+    type: String
+    value: nonprod
+    description: 'Migrated from GoCD parameter: elastic_profile_env'
+  - name: deploy_git_branch
+    type: String
+    value: origin/development
+    description: 'Migrated from GoCD parameter: deploy_git_branch'
+  - name: tray_management_portal_git_branch
+    type: String
+    value: origin/develop
+    description: 'Migrated from GoCD parameter: tray_management_portal_git_branch'
+  - name: vault_path
+    type: String
+    value: secret/non-prod/app/service/tray-management-portal/dev-in-us-west-2
+    description: 'Migrated from GoCD parameter: vault_path'
+  - name: uuid
+    type: String
+    value: in
+    description: 'Migrated from GoCD parameter: uuid'
+  - name: cornerstone_pipeline
+    type: String
+    value: service-cornerstone-v1-deploy-dev
+    description: 'Migrated from GoCD parameter: cornerstone_pipeline'
+  - name: DEPLOY_GIT_BRANCH
+    type: String
+    value: <+pipeline.variables.deploy_git_branch>
+    description: 'Migrated from GoCD environment variable: DEPLOY_GIT_BRANCH'
+  - name: TP_GIT_BRANCH
+    type: String
+    value: <+pipeline.variables.tray_management_portal_git_branch>
+    description: 'Migrated from GoCD environment variable: TP_GIT_BRANCH'
+  - name: COMMAND
+    type: String
+    value: apply_terraform
+    description: 'Migrated from GoCD environment variable: COMMAND'
+  - name: DESCRITPION_
+    type: String
+    value: COMMAND=(apply_terraform|destroy_terraform);
+    description: 'Migrated from GoCD environment variable: DESCRITPION_'
+  stages:
+  - stage:
+      name: Rds Plan
+      identifier: rds_plan
+      description: Terraform Plan – rds-plan
+      type: Custom
+      spec:
+        execution:
+          steps:
+          - step:
+              type: ShellScript
+              name: Fetch cornerstone env
+              identifier: shell_1
+              spec:
+                shell: Bash
+                onDelegate: true
+                source:
+                  type: Inline
+                  spec:
+                    script: "# Artifact fetch from upstream pipeline\n# Source pipeline:
+                      <+pipeline.variables.cornerstone_pipeline>\n# Stage: apply /
+                      Job: infra\n# File: cornerstone.env\n# Destination: myapp-service-deploy/trayportal/v1/scripts\n\
+                      #\n# Harness migration options:\n#   1. Use output variables
+                      from the upstream pipeline trigger\n#   2. Store in S3/GCS and
+                      fetch via shell script\n#   3. Use Harness Artifact Source with
+                      pipeline chaining\necho \"TODO: Fetch cornerstone.env from <+pipeline.variables.cornerstone_pipeline>\"\
+                      \n"
+                environmentVariables: []
+                outputVariables: []
+              timeout: 5m
+          - step:
+              type: TerraformPlan
+              name: Terraform Plan
+              identifier: terraform_plan
+              spec:
+                provisionerIdentifier: 
+                  service_tray_management_portal_v1_rds_deploy_dev_rds
+                configuration:
+                  command: Apply
+                  workspace: <+pipeline.variables.pipeline_env>
+                  configFiles:
+                    store:
+                      type: Github
+                      spec:
+                        connectorRef: GitHub_Connector
+                        repoName: <+input>
+                        gitFetchType: Branch
+                        branch: <+input>
+                        folderPath: <+input>
+                  secretManagerRef: harnessSecretManager
+                  varFiles:
+                  - varFile:
+                      identifier: tfvars_file
+                      spec:
+                        store:
+                          type: Github
+                          spec:
+                            gitFetchType: Branch
+                            branch: <+input>
+                            paths:
+                            - <+input>
+                            connectorRef: GitHub_Connector
+                      type: Remote
+                providerCredential:
+                  type: Aws
+                  spec:
+                    connectorRef: AWS_Connector
+                    region: <+pipeline.variables.region_short>
+                    roleArn: ''
+              timeout: 10m
+      tags: {}
+      delegateSelectors:
+      - <+pipeline.variables.elastic_profile_env>-infra-eks-legacy
+      failureStrategies:
+      - onFailure:
+          errors:
+          - AllErrors
+          action:
+            type: StageRollback
+  - stage:
+      name: Rds Apply
+      identifier: rds_apply
+      description: Terraform Apply – rds-apply
+      type: Custom
+      spec:
+        execution:
+          steps:
+          - step:
+              type: ShellScript
+              name: Fetch plan txt
+              identifier: shell_2
+              spec:
+                shell: Bash
+                onDelegate: true
+                source:
+                  type: Inline
+                  spec:
+                    script: "# Artifact fetch from upstream pipeline\n# Source pipeline:
+                      (same pipeline)\n# Stage: rds-plan / Job: rds\n# File: plan.txt\n\
+                      # Destination: myapp-service-deploy/trayportal/v1/terraform/rds\n\
+                      #\n# Harness migration options:\n#   1. Use output variables
+                      from the upstream pipeline trigger\n#   2. Store in S3/GCS and
+                      fetch via shell script\n#   3. Use Harness Artifact Source with
+                      pipeline chaining\necho \"TODO: Fetch plan.txt from (same pipeline)\"\
+                      \n"
+                environmentVariables: []
+                outputVariables: []
+              timeout: 5m
+          - step:
+              type: HarnessApproval
+              name: Approve rds-apply
+              identifier: approval_3
+              spec:
+                approvalMessage: Review Terraform plan and approve apply for 
+                  service-tray-management-portal-v1-rds-deploy-dev
+                includePipelineExecutionHistory: true
+                isAutoRejectEnabled: false
+                approvers:
+                  minimumCount: 1
+                  disallowPipelineExecutor: false
+                  userGroups:
+                  - account.myapplisation_user
+                approverInputs: []
+              timeout: 1d
+          - step:
+              type: TerraformApply
+              name: Terraform Apply
+              identifier: terraform_apply
+              spec:
+                provisionerIdentifier: 
+                  service_tray_management_portal_v1_rds_deploy_dev_rds
+                configuration:
+                  type: InheritFromPlan
+              timeout: 10m
+      tags: {}
+      delegateSelectors:
+      - <+pipeline.variables.elastic_profile_env>-infra-eks-legacy
+      failureStrategies:
+      - onFailure:
+          errors:
+          - AllErrors
+          action:
+            type: StageRollback
+  - stage:
+      name: Migrate
+      identifier: migrate
+      description: 'DB Migration – migrated from GoCD stage: migrate'
+      type: Custom
+      spec:
+        execution:
+          steps:
+          - step:
+              type: ShellScript
+              name: Fetch rds env
+              identifier: shell_4
+              spec:
+                shell: Bash
+                onDelegate: true
+                source:
+                  type: Inline
+                  spec:
+                    script: "# Artifact fetch from upstream pipeline\n# Source pipeline:
+                      (same pipeline)\n# Stage: rds-apply / Job: rds\n# File: rds.env\n\
+                      # Destination: tray-management-portal/rds\n#\n# Harness migration
+                      options:\n#   1. Use output variables from the upstream pipeline
+                      trigger\n#   2. Store in S3/GCS and fetch via shell script\n\
+                      #   3. Use Harness Artifact Source with pipeline chaining\n\
+                      echo \"TODO: Fetch rds.env from (same pipeline)\"\n"
+                environmentVariables: []
+                outputVariables: []
+              timeout: 5m
+          - step:
+              type: ShellScript
+              name: Git Checkout
+              identifier: shell_5
+              spec:
+                shell: Bash
+                onDelegate: true
+                source:
+                  type: Inline
+                  spec:
+                    script: cd tray-management-portal && echo ${TP_GIT_BRANCH} 
+                      && git fetch -p origin && git reset --hard 
+                      ${TP_GIT_BRANCH}
+                environmentVariables: []
+                outputVariables: []
+              timeout: 10m
+          - step:
+              type: ShellScript
+              name: Run DB Migration
+              identifier: shell_6
+              spec:
+                shell: Bash
+                onDelegate: true
+                source:
+                  type: Inline
+                  spec:
+                    script: "cd tray-management-portal/rds && # fetch_config: vault
+                      path = <+pipeline.variables.vault_path>\n# TODO: Map to Harness
+                      Secret Manager → secrets.getValue(\"<secret_id>\")\n. fetch_config
+                      <+pipeline.variables.vault_path> && source rds.env && ./prepare_db.sh"
+                environmentVariables: []
+                outputVariables: []
+              timeout: 10m
+      tags: {}
+      delegateSelectors:
+      - <+pipeline.variables.elastic_profile_env>-infra-eks-legacy
+      failureStrategies:
+      - onFailure:
+          errors:
+          - AllErrors
+          action:
+            type: StageRollback
+_triggers:
+- trigger:
+    name: my-sample-pipeline_on_service_cornerstone_v1_deploy_dev
+    identifier: my_sample_pipeline
+    type: Pipeline
+    spec:
+      type: Pipeline
+      spec:
+        pipelineIdentifier: service_cornerstone_v1_deploy_dev
+        stageName: <+input>
+        event: OnSuccess
+    pipelineIdentifier: service_tray_management_portal_v1_rds_deploy_dev

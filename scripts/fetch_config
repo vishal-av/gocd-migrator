@@ -1,0 +1,59 @@
+#!/bin/bash
+# fetch_config - Fetch configuration from HashiCorp Vault
+# This script mimics the behavior of your existing GoCD fetch_config script
+# Usage: . fetch_config <vault_path>
+
+set -e
+
+VAULT_PATH=$1
+
+if [ -z "$VAULT_PATH" ]; then
+    echo "Error: Vault path is required"
+    echo "Usage: . fetch_config <vault_path>"
+    exit 1
+fi
+
+# Check if Vault token is set
+if [ -z "$VAULT_TOKEN" ] && [ -z "$VAULT_ADDR" ]; then
+    echo "Error: VAULT_TOKEN or VAULT_ADDR not set"
+    echo "Please set VAULT_ADDR and VAULT_TOKEN environment variables"
+    exit 1
+fi
+
+# Fetch secrets from Vault
+echo "Fetching secrets from Vault path: $VAULT_PATH"
+
+# Example: Fetch specific secrets (adjust based on your actual Vault structure)
+# This is a generic example - modify based on your specific secret keys
+
+# Fetch all secrets from the path
+SECRETS=$(vault kv get -format=json "$VAULT_PATH" | jq -r '.data.data')
+
+# Export each key-value pair as environment variable
+# Modify this section based on your specific secret keys
+if [ -n "$SECRETS" ]; then
+    # Export all secrets (modify based on your needs)
+    export $(echo "$SECRETS" | jq -r 'to_entries|map("\(.key)=\(.value|tostring)")|.[]' | xargs)
+    echo "✓ Secrets loaded successfully"
+else
+    echo "Warning: No secrets found at path: $VAULT_PATH"
+fi
+
+# Common secrets for your pipelines (examples based on your GoCD config)
+# Uncomment and adjust based on your actual secret keys:
+
+# For PagerDuty
+# export PAGERDUTY_API_TOKEN=$(echo "$SECRETS" | jq -r '.PAGERDUTY_API_TOKEN // empty')
+# export PAGERDUTY_INTEGRATION_TOKEN=$(echo "$SECRETS" | jq -r '.PAGERDUTY_INTEGRATION_TOKEN // empty')
+# export PAGERDUTY_LOWSEV_INTEGRATION_TOKEN=$(echo "$SECRETS" | jq -r '.PAGERDUTY_LOWSEV_INTEGRATION_TOKEN // empty')
+
+# For Grafana
+# export GRAFANA_USERNAME=$(echo "$SECRETS" | jq -r '.GRAFANA_USERNAME // empty')
+# export GRAFANA_PASSWORD=$(echo "$SECRETS" | jq -r '.GRAFANA_PASSWORD // empty')
+
+# For AWS (if needed)
+# export AWS_ACCESS_KEY_ID=$(echo "$SECRETS" | jq -r '.AWS_ACCESS_KEY_ID // empty')
+# export AWS_SECRET_ACCESS_KEY=$(echo "$SECRETS" | jq -r '.AWS_SECRET_ACCESS_KEY // empty')
+
+echo "Configuration fetched from Vault"
+
